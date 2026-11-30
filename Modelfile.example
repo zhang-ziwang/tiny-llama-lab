@@ -1,0 +1,11 @@
+FROM ./tiny-q4_k_m.gguf
+
+TEMPLATE """<s><|user|>
+{{ .Prompt }}<|assistant|>
+"""
+
+PARAMETER stop "</s>"
+PARAMETER num_ctx 512
+PARAMETER num_predict 128
+PARAMETER temperature 0.7
+PARAMETER top_p 0.8

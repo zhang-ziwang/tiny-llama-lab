@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.venv/
+venv/
+
+# Training data and large artifacts
+artifacts/
+data/
+data_raw/
+tools/
+*.pt
+*.pth
+*.ckpt
+*.gguf
+*.safetensors
+*.bin
+*.log
+
+# Local environment and credentials
+.env
+.env.*
+*.pem
+*.key
+id_*
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Keep small, text-based experiment evidence trackable
+!results/**/*.json
+!results/**/*.jsonl
+!results/**/*.md
+!results/**/*.txt
