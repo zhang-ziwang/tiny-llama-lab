@@ -1,30 +1,54 @@
-"""供教程使用的 GGUF 转换入口。
+"""将本项目的 Llama / ByteLevel BPE 模型交给 llama.cpp 转为 GGUF。"""
 
-需要本仓库基于 llama.cpp 的定制转换器：支持自定义 ByteLevel BPE、
-完整的 token/merge、RoPE/GQA 元数据与聊天模板。
-上游转换器更新后仍需检查输入输出 token ID，不应假定自动兼容。
-"""
 import argparse
+import json
 import os
-import subprocess
+import runpy
+import sys
 from pathlib import Path
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("model_dir")
-    p.add_argument("--outfile", required=True)
-    p.add_argument("--outtype", default="f16")
-    p.add_argument("--llama-cpp-dir", default=os.environ.get("LLAMA_CPP_DIR", "tools/llama.cpp"))
-    p.add_argument("--byte-level", action="store_true", default=True, help="显式启用 ByteLevel BPE 适配；当前模型必须开启")
-    args = p.parse_args()
-    script = Path(args.llama_cpp_dir) / "convert_hf_to_gguf.py"
-    assert script.exists(), f"找不到 {script}；请按教程部署带 ByteLevel 支持的转换器"
-    cmd = ["python", str(script), args.model_dir, "--outfile", args.outfile,
-           "--outtype", args.outtype]
-    print("+", " ".join(cmd), flush=True)
-    subprocess.run(cmd, check=True)
-    assert Path(args.outfile).stat().st_size > 1024 * 1024
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model_dir", type=Path)
+    parser.add_argument("--outfile", type=Path, required=True)
+    parser.add_argument("--outtype", default="f16")
+    parser.add_argument("--llama-cpp-dir", default=os.environ.get("LLAMA_CPP_DIR", "tools/llama.cpp"),
+                        type=Path)
+    parser.add_argument("--byte-level", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    source = args.llama_cpp_dir.resolve()
+    script = source / "convert_hf_to_gguf.py"
+    if not script.is_file() or not (source / "conversion" / "llama.py").is_file():
+        parser.error("需要含 conversion/llama.py 的 llama.cpp 源码，见 docs/tutorial.md")
+
+    config = json.loads((args.model_dir / "config.json").read_text(encoding="utf-8"))
+    tokenizer = json.loads((args.model_dir / "tokenizer.json").read_text(encoding="utf-8"))
+    pre = tokenizer["pre_tokenizer"] or {}
+    if (
+        config["architectures"] != ["LlamaForCausalLM"]
+        or tokenizer["model"]["type"] != "BPE" or tokenizer["normalizer"] is not None
+        or pre.get("type") != "ByteLevel" or pre.get("add_prefix_space") is not False
+        or pre.get("use_regex") is not True
+    ):
+        parser.error("转换适配仅支持本仓库的 Llama / GPT-2 ByteLevel BPE 配置")
+
+    # 只在本进程内指定已核对的预分词规则，上游负责写入其余词表和权重。
+    sys.path[:0] = [str(source), str(source / "gguf-py")]
+    from conversion.llama import LlamaModel
+
+    def get_vocab_base_pre(self, tokenizer):
+        return "gpt-2"
+
+    LlamaModel.get_vocab_base_pre = get_vocab_base_pre
+    args.outfile.parent.mkdir(parents=True, exist_ok=True)
+    sys.argv = [
+        str(script), str(args.model_dir), "--outfile", str(args.outfile), "--outtype", args.outtype,
+    ]
+    runpy.run_path(str(script), run_name="__main__")
+    with args.outfile.open("rb") as file:
+        if file.read(4) != b"GGUF":
+            raise RuntimeError(f"{args.outfile} 不是有效的 GGUF 文件")
     print("GGUF saved:", args.outfile)
 
 

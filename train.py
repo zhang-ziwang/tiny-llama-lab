@@ -18,7 +18,25 @@ def load_arrays(data_dir):
         train = np.load(root / "train.npy", mmap_mode="r")
         val = np.load(root / "val.npy", mmap_mode="r")
         return train[:, :-1].astype(np.int64), train[:, 1:].astype(np.int64), val[:, :-1].astype(np.int64), val[:, 1:].astype(np.int64)
-    return tuple(np.load(root / name, mmap_mode="r") for name in ["train_input.npy", "train_labels.npy", "val_input.npy", "val_labels.npy"])
+    train_x, train_y = load_sft_split(root, "train")
+    val_x, val_y = load_sft_split(root, "val")
+    return train_x, train_y, val_x, val_y
+
+
+def load_sft_split(data_dir, split):
+    root = Path(data_dir)
+    inputs = np.load(root / f"{split}_input.npy", mmap_mode="r")
+    labels = np.load(root / f"{split}_labels.npy", mmap_mode="r")
+    # 磁盘上的 SFT 标签与输入同位置，训练时预测下一 token。
+    return inputs[:, :-1], labels[:, 1:]
+
+
+def token_cross_entropy(logits, labels):
+    loss = F.cross_entropy(
+        logits.reshape(-1, logits.shape[-1]), labels.reshape(-1),
+        ignore_index=-100, reduction="sum",
+    )
+    return loss / labels.ne(-100).sum().clamp_min(1)
 
 
 def get_lr(step, total, base, minimum, warmup):
@@ -29,7 +47,7 @@ def get_lr(step, total, base, minimum, warmup):
 
 
 def batch(x, y, device, batch_size):
-    indices = torch.randint(0, len(x), (batch_size,))
+    indices = torch.randint(0, len(x), (batch_size,)).numpy()
     # numpy 负步长/只读 mmap 需复制为可写张量。
     xb = torch.from_numpy(np.array(x[indices], copy=True)).to(device, non_blocking=True)
     yb = torch.from_numpy(np.array(y[indices], copy=True)).to(device, non_blocking=True)
@@ -44,7 +62,7 @@ def evaluate(model, x, y, device, amp_dtype, batches=8, batch_size=8):
             xb, yb = batch(x, y, device, batch_size)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=device.type == "cuda"):
                 logits, _ = model(xb, attention_impl="sdpa" if device.type == "cuda" else "manual")
-                loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), yb.reshape(-1), ignore_index=-100)
+                loss = token_cross_entropy(logits, yb)
             losses.append(loss.item())
     model.train()
     return sum(losses) / len(losses)
@@ -54,6 +72,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data-dir", required=True)
     p.add_argument("--out-dir", required=True)
+    p.add_argument("--model-config", help="可选 JSON，用于覆盖 ModelConfig 的默认架构")
     p.add_argument("--init", default=None, help="只加载模型参数，用于预训练到 SFT")
     p.add_argument("--resume", default=None, help="恢复模型、优化器、步数，用于断点续训")
     p.add_argument("--steps", type=int, default=6000)
@@ -81,7 +100,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
     train_x, train_y, val_x, val_y = load_arrays(args.data_dir)
-    model = TinyLlamaForCausalLM(ModelConfig(max_position=train_x.shape[1] + (1 if (Path(args.data_dir) / "train.npy").exists() else 0))).to(device)
+    model_options = json.loads(Path(args.model_config).read_text(encoding="utf-8")) if args.model_config else {}
+    model_options.setdefault("max_position", train_x.shape[1] + 1)
+    if model_options["max_position"] < train_x.shape[1]:
+        p.error("模型的 max_position 小于训练序列长度")
+    model = TinyLlamaForCausalLM(ModelConfig(**model_options)).to(device)
     # 按权重是否参与 decay 分组；norm/bias 通常不 decay。
     decay, no_decay = [], []
     for name, param in model.named_parameters():
@@ -111,7 +134,7 @@ def main():
             xb, yb = batch(train_x, train_y, device, args.micro_batch)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=device.type == "cuda" and args.dtype == "bf16"):
                 logits, _ = model(xb, attention_impl="sdpa" if device.type == "cuda" else "manual")
-                loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), yb.reshape(-1), ignore_index=-100)
+                loss = token_cross_entropy(logits, yb)
                 (loss / args.grad_accum).backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
         optimizer.step()

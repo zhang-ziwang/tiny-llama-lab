@@ -1,11 +1,11 @@
 """不依赖训练 checkpoint 的机制测试。"""
+import numpy as np
+import pytest
 import torch
-import torch.nn.functional as F
 
 from model import ModelConfig, TinyLlamaForCausalLM
-from prepare_data import sft_text_and_labels
 from quantization import Int8Linear, quantize_model_linear
-from tokenizers import Tokenizer
+from train import load_sft_split, token_cross_entropy
 
 
 def tiny_model():
@@ -15,14 +15,16 @@ def tiny_model():
     return TinyLlamaForCausalLM(cfg).eval()
 
 
-def test_incremental_matches_full_attention():
+@pytest.mark.parametrize("attention_impl", ["manual", "sdpa"])
+def test_incremental_matches_full_attention(attention_impl):
     model = tiny_model()
     ids = torch.randint(0, 64, (2, 17))
     with torch.no_grad():
-        full, _ = model(ids)
-        first, cache = model(ids[:, :9], use_cache=True)
-        second, cache = model(ids[:, 9:], past_key_values=cache, use_cache=True)
-        last, cache = model(ids[:, -1:], past_key_values=cache, use_cache=True)
+        options = {"attention_impl": attention_impl, "use_cache": True}
+        full, _ = model(ids, attention_impl="manual")
+        first, cache = model(ids[:, :9], **options)
+        second, cache = model(ids[:, 9:-1], past_key_values=cache, **options)
+        last, cache = model(ids[:, -1:], past_key_values=cache, **options)
     torch.testing.assert_close(full, torch.cat([first, second, last], dim=1), atol=1e-5, rtol=1e-5)
     assert cache[0][0].shape[2] == 17
 
@@ -45,8 +47,16 @@ def test_weight_tying_and_parameter_count():
 def test_all_labels_ignored_is_not_nan():
     logits = torch.randn(2, 5, 64)
     labels = torch.full((2, 5), -100)
-    loss = F.cross_entropy(logits.reshape(-1, 64), labels.reshape(-1), ignore_index=-100)
+    loss = token_cross_entropy(logits, labels)
     assert torch.isfinite(loss) and loss.item() == 0
+
+
+def test_sft_targets_next_token_and_preserves_mask(tmp_path):
+    np.save(tmp_path / "train_input.npy", [[1, 4, 5, 8, 2, 3]])
+    np.save(tmp_path / "train_labels.npy", [[-100, -100, -100, 8, 2, -100]])
+    inputs, labels = load_sft_split(tmp_path, "train")
+    assert inputs.tolist() == [[1, 4, 5, 8, 2]]
+    assert labels.tolist() == [[-100, -100, 8, 2, -100]]
 
 
 def test_int8_weight_storage_and_forward():

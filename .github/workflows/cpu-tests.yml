@@ -1,0 +1,77 @@
+name: CPU tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest
+      - run: python smoke_cpu.py
+
+  ollama:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      HF_HUB_OFFLINE: '1'
+      OLLAMA_HOST: 127.0.0.1:11475
+      OLLAMA_NO_CLOUD: '1'
+      OLLAMA_NOPRUNE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install torch -r requirements.txt
+      - run: python smoke_cpu.py --output-dir artifacts/smoke
+      - name: Build a quantized GGUF from the smoke checkpoint
+        run: |
+          git clone --depth 1 --branch b12897 https://github.com/ggml-org/llama.cpp.git tools/llama.cpp
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/ggml-org/llama.cpp/releases/download/b12897/llama-b12897-bin-macos-arm64.tar.gz \
+            -o "$RUNNER_TEMP/llama.tar.gz"
+          tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP"
+          python export_hf.py --checkpoint artifacts/smoke/sft/final.pt \
+            --tokenizer artifacts/smoke/tokenizer/tokenizer.json --output artifacts/smoke/hf --dtype fp32
+          python convert_gguf.py artifacts/smoke/hf --outfile artifacts/smoke/f16.gguf
+          "$RUNNER_TEMP/llama-b12897/llama-quantize" artifacts/smoke/f16.gguf artifacts/smoke/q4.gguf Q4_K_M
+      - name: Verify Ollama with the smoke model
+        run: |
+          mkdir -p "$RUNNER_TEMP/ollama"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-darwin.tgz \
+            -o "$RUNNER_TEMP/ollama.tgz"
+          tar -xzf "$RUNNER_TEMP/ollama.tgz" -C "$RUNNER_TEMP/ollama"
+          export OLLAMA_MODELS="$RUNNER_TEMP/ollama-models"
+          OLLAMA_BIN="$RUNNER_TEMP/ollama/ollama"
+          "$OLLAMA_BIN" serve > artifacts/ollama-server.log 2>&1 &
+          ollama_pid=$!
+          trap 'kill "$ollama_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl -fsS "http://$OLLAMA_HOST/api/version"; then break; fi
+            if ! kill -0 "$ollama_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          python verify_ollama.py --ollama "$OLLAMA_BIN" --host "http://$OLLAMA_HOST" \
+            --gguf artifacts/smoke/q4.gguf --cpu --output artifacts/ollama-verification.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ollama-verification
+          path: |
+            artifacts/ollama-verification.json
+            artifacts/ollama-server.log

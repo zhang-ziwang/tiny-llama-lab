@@ -53,6 +53,8 @@ flowchart LR
 
 ## 真实实验结果
 
+> 以下为 2026-11-30 的历史记录。当前代码已修正 SFT 标签偏移和 SDPA 增量注意力掩码，发布新结果前需要重训 SFT，并复测 v0.4/v0.5 和部署基准。
+
 以下不是示例占位符，而是本仓库 `results/` 中保存的实测结果。环境为 **ModelScope DSW、NVIDIA A10 24GB、Python 3.12.13**；模型始终为 **56,636,160 参数、512 上下文、8192 词表**。
 
 ### 手写推理：优化不保证一定变快
@@ -82,7 +84,6 @@ flowchart LR
 | 1 | 617.08 | 925.92 | 9.97 ms | 1.55 ms | 32 / 32 |
 | 8 | **4356.51** | **6536.90** | 19.66 ms | 1.69 ms | 32 / 32 |
 
-- 相对手写 v0.4.0，**单请求输出吞吐约 2.85 倍**；并发 8 时聚合输出吞吐达到约 **20.1 倍**。
 - 并发从 1 提到 8 后，聚合吞吐约提升 **7.06 倍**，而单请求 TTFT 从 9.97 ms 升到 19.66 ms。**“系统更忙、总吞吐更高”和“单请求等待更久”可以同时成立。**
 - 这不等于“PagedAttention 让矩阵乘快 20 倍”。单请求收益还来自 FlashAttention、CUDA Graph、torch.compile 和高效采样；PagedAttention 主要解决 KV Cache 的块级管理问题，连续批处理负责提高设备利用率。
 - **测量边界**：c8 总耗时仅 0.94 秒，短样本对尾延迟和峰值统计的置信度有限；后续应增加请求数并固定采样参数复测。不要把这组小规模结果外推成任意硬件、任意模型的通用倍率。
@@ -129,7 +130,7 @@ flowchart LR
 
 **它应该被用来学习系统，而不是承担生产问答。** 56.6M 参数、有限语料与训练步数决定了它会产生重复、事实错误和无意义文本。部署格式不会自动提升模型能力。
 
-## 五分钟跑通核心正确性
+## 无 GPU 快速复现
 
 克隆后，在仓库根目录执行。训练与推理支持 CPU 自检；正式 BF16 训练建议使用支持 BF16 的 NVIDIA GPU。
 
@@ -137,14 +138,15 @@ flowchart LR
 git clone https://github.com/zhang-ziwang/tiny-llama-lab.git
 cd tiny-llama-lab
 python -m venv .venv
-# Linux: source .venv/bin/activate
+# macOS / Linux: source .venv/bin/activate
 # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install torch  # 已安装 PyTorch 的 GPU 镜像可跳过
 python -m pip install -r requirements.txt
-pytest -q
-python environment_check.py
+python -m pytest
+python smoke_cpu.py
 ```
 
-`pytest` 用随机初始化的小模型验证：全量注意力与增量 KV Cache 一致、SDPA 与手写注意力一致、`-100` 标签可计算、INT8 降低持久权重体积且前向有限。**正确性测试不需要先下载语料或训练 6000 步。**
+`pytest` 用随机初始化的小模型验证：全量注意力与增量 KV Cache 一致、SDPA 与手写注意力一致、`-100` 标签可计算、INT8 降低持久权重体积且前向有限。`smoke_cpu.py` 使用合成中文语料，包含 tokenizer、预训练、SFT、加载和贪心生成，并核对有缓存与无缓存的 token ID。在 Apple Silicon CPU 上实测用时 3～11 秒，依赖安装另计。使用 `--output-dir artifacts/cpu-smoke` 可保留产物，默认使用临时目录。
 
 ## 从零复现：免费 24GB GPU 也可以
 
@@ -213,12 +215,13 @@ curl http://127.0.0.1:8000/v1/completions \
   -d '{"model":"tiny-llama","prompt":"<s><|user|>\n请用一句话解释 KV Cache<|assistant|>\n","max_tokens":128,"temperature":0}'
 ```
 
-完整 `vllm bench serve` 的 c1/c8 命令与结果解读见 [`docs/results.md`](docs/results.md)。
+连续压测 256 请求、并发 1/8 和每档 3 轮的运行命令见 [`docs/reproduce.md`](docs/reproduce.md#重复运行-vllm-压测)。原始 32 请求的结果见 [`docs/results.md`](docs/results.md)。
 
 ### GGUF Q4_K_M
 
 ```bash
-export LLAMA_CPP_DIR=/path/to/llama.cpp
+export LLAMA_CPP_DIR="$PWD/tools/llama.cpp"
+git clone --depth 1 --branch b12897 https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
 python convert_gguf.py artifacts/hf \
   --outfile artifacts/gguf/tiny-f16.gguf --outtype f16
 
@@ -234,17 +237,18 @@ cmake --build "$LLAMA_CPP_DIR/build" \
 
 `convert_gguf.py` 只做一个明确且有限的适配：断言上游 ByteLevel 配置，然后为自定义词表显式选择 `gpt-2` 预分词规则。它不伪造哈希，也不修改 llama.cpp 源码。
 
-## Ollama 本地部署：当前状态如实说明
+对同一 SFT checkpoint 的 F16 和 Q4_K_M 权重执行固定验证集评估，见 [复现指南](docs/reproduce.md#比较-gguf-量化质量)。
 
-仓库提供与训练模板一致的 [`Modelfile.example`](Modelfile.example)。在装有 Ollama 的机器上，将量化后的 `tiny-q4_k_m.gguf` 与该文件放在同一目录，复制/重命名为 `Modelfile`，再执行：
+## Ollama 本地部署
+
+启动本地 Ollama 服务后，运行导入、CLI 生成和流式聊天检查。脚本使用 [`Modelfile.example`](Modelfile.example)，将失败阶段、模板、响应和设备分配写入 JSON。
 
 ```bash
-ollama create tiny-llama-q4 -f Modelfile
-ollama run tiny-llama-q4 "请用一句话解释 KV Cache"
-ollama ps
+python verify_ollama.py --gguf artifacts/gguf/tiny-q4_k_m.gguf \
+  --output artifacts/ollama-verification.json
 ```
 
-**本次作者尚未完成本机 Ollama 端到端验证**：Ollama 客户端报 `timed out waiting for server to start`，因此不能声称“已在本机 6GB GPU 上跑通”。已实测的是 GGUF 转换、Q4_K_M 量化、`llama-cli` 加载生成和分词一致性；Ollama 部分是可执行配置与待复现步骤，不是已验证结论。欢迎在你的环境验证后通过 Issue / PR 回报版本、日志和 `ollama ps` 输出。
+历史实验的原始模型在作者机器上遇到服务启动超时。当前验证进度见 [验证记录](docs/VERIFICATION.md)。
 
 ## 代码地图
 
@@ -256,7 +260,11 @@ tiny-llama-lab/
 ├── train.py                 # AdamW、cosine LR、梯度累积、断点恢复、日志
 ├── infer.py                 # 无缓存/KV Cache、SDPA/BF16/INT8、统一测速
 ├── quantization.py          # 教学型 per-output-channel W8A16 INT8
-├── eval_loss.py             # 固定验证批次上的量化前后 loss
+├── eval_loss.py             # 固定验证批次上的 PyTorch loss
+├── eval_gguf.py             # F16 与 Q4_K_M 的固定验证集比较
+├── smoke_cpu.py             # CPU 训练和推理冒烟
+├── bench_vllm.py            # 并发压测、原始 JSON 和汇总
+├── verify_ollama.py         # 验证模型导入和流式聊天
 ├── export_hf.py             # checkpoint → HF；全量与缓存 logits 对齐
 ├── convert_gguf.py          # 自定义 ByteLevel BPE → GGUF 的最小适配器
 ├── teacher_distill.py       # 可选：4B 教师输出 → 学生序列级蒸馏数据
@@ -267,9 +275,9 @@ tiny-llama-lab/
 
 ## 可以继续做什么
 
-- [ ] 用更长压测（如 256 请求）复测 c1/c8，补齐 TTFT、TPOT 和 P99 的置信度。
-- [ ] 在 Ollama 中验证本机部署，记录 GPU/CPU 分担、显存和 tokens/s。
-- [ ] 对 GGUF F16 与 Q4_K_M 做固定验证集 loss / 文本对齐，而不只验证“能生成”。
+- [ ] 用修正后的 SFT 权重重新运行并发 1/8 的 256 请求压测，比较各轮的 TTFT 和 TPOT。
+- [ ] 在原始硬件上验证 56.6M 模型的 Ollama 部署，记录设备分配。
+- [ ] 对修正后的 56.6M 模型执行正式验证集的 F16 与 Q4_K_M 对比。
 - [ ] 加入 paged KV cache 或简单 continuous batching 的教学实现，与 vLLM 做机制级对照。
 - [ ] 可选：用 4B 教师生成序列级蒸馏数据，训练 `distill-v0.1.0` 新谱系；不要与原 SFT 基准混表。
 

@@ -39,3 +39,32 @@ ModelScope 平台常注入 `VLLM_USE_MODELSCOPE=True`：
 ## 蒸馏新谱系
 
 蒸馏会改变学生权重。新实验应使用 `artifacts/distill-sft`、`data/distill-sft` 和独立结果文件，并建立 `distill-v0.1.0` 等新标签，重跑全部基准。不得把蒸馏模型的数字直接追加到原 SFT 模型的对比表。
+
+## 重复运行 vLLM 压测
+
+在独立环境中使用 vLLM 0.34.0，按 README 启动由同一 SFT checkpoint 导出的 HF 模型。把服务器硬件、驱动、PyTorch 和 vLLM 版本以及实际启动命令写进 `server-environment.txt`。服务与客户端放在同一机器可以减少网络差异。
+
+```bash
+python bench_vllm.py run --model-dir artifacts/hf \
+  --server-environment server-environment.txt --output-dir artifacts/vllm-bench
+
+python bench_vllm.py summarize artifacts/vllm-bench/c*-r*.json \
+  --output artifacts/vllm-bench/summary.md
+```
+
+默认每档 256 个请求，每档跑 3 轮，交替并发 1/8 的先后顺序。每轮先预热，随后固定随机种子、64 输入 token、128 输出 token 和贪心采样。每轮的命令、原始 JSON 和日志都写入输出目录。旧 JSON 的延迟百分位可从逐请求记录补算，缺少原始数据的指标显示为 `—`。跨引擎比较前，统一输入、输出和计时边界。
+
+## 比较 GGUF 量化质量
+
+用同一个 SFT checkpoint 导出 F16，再从该 F16 量化出 Q4_K_M。准备独立于训练的验证 JSONL，每行形如 `{"text":"验证文本"}`。每个样本从 BOS 开始计分，超出上下文的文本请预先分段。
+
+```bash
+# macOS 无可用 Metal 时从源码安装 CPU 版
+python -m pip install --no-binary llama-cpp-python \
+  --config-settings=cmake.define.GGML_METAL=OFF llama-cpp-python==0.3.38
+python eval_gguf.py --f16 artifacts/gguf/tiny-f16.gguf \
+  --q4 artifacts/gguf/tiny-q4_k_m.gguf --corpus data/held-out.jsonl \
+  --output artifacts/gguf-evaluation.json
+```
+
+两种权重由同一个 llama.cpp 绑定加载。脚本逐样本核对输入 token ID，在相同目标位置计算平均负对数似然和困惑度，同时记录模型大小、模型与语料校验和，以及三条中文贪心生成样例的首次分歧位置（从 0 开始）。

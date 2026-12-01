@@ -539,7 +539,7 @@ vllm bench serve \
 
 解读：
 
-- c1 相对手写 v0.4.0 的 decode 216.56 tok/s 明显提升，但不能把全部提升只归给 PagedAttention；vLLM 还包括融合 kernel、CUDA Graph、采样与调度等。
+- 这组 vLLM 和手写结果使用不同的计时边界，手写缓存掩码随后也已修正。跨引擎计算倍率前，应先统一测量口径并重跑。
 - c8 聚合吞吐约为 c1 的 7 倍，体现 continuous batching 和 GPU 利用率提升。
 - c8 的首 token 延迟增加，说明吞吐和延迟存在权衡。
 - 这是小模型、固定输出、短压测，不是所有模型的普遍性能承诺。
@@ -562,22 +562,19 @@ vllm bench serve \
 
 ```bash
 export LLAMA_CPP_DIR=/mnt/workspace/tools/llama.cpp
-# 按项目说明准备包含自定义 ByteLevel 支持的 convert_hf_to_gguf.py。
-python convert_gguf.py artifacts/hf \
-  --outfile artifacts/gguf/tiny-f16.gguf \
-  --outtype f16
 ```
 
 准备 llama.cpp 工具时，建议锁定上游 commit，例如：
 
 ```bash
-git clone https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
+git clone --depth 1 --branch b12897 https://github.com/ggml-org/llama.cpp.git "$LLAMA_CPP_DIR"
 cd "$LLAMA_CPP_DIR"
-git checkout f0dcef0f0aa22382e6fdf45f4961613c931bc52c
 cmake -B build -DGGML_NATIVE=OFF -DGGML_CUDA=OFF \
   -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF
 cmake --build build --target llama-cli llama-quantize llama-tokenize -j4
 cd /mnt/workspace/tiny-llama-lab
+python convert_gguf.py artifacts/hf \
+  --outfile artifacts/gguf/tiny-f16.gguf --outtype f16
 ```
 
 > 实际实验环境若因网络限制采用 ZIP 源码，可能显示 `version: 1.1.0-dev (build 0, commit unknown)`。这不影响本地运行，但公开复现文档应保留上游 commit、补丁与 SHA256。
@@ -619,31 +616,16 @@ HF/tokenizers 与 llama.cpp 对“你好 KV cache ✅”：
 
 这比“模型输出了一段中文”更能证明 tokenizer 链路正确。
 
-## 18. Ollama Modelfile 与本实验的未完成边界
+## 18. 验证 Ollama 本地部署
 
-```dockerfile
-FROM ./tiny-q4_k_m.gguf
-
-TEMPLATE """<s><|user|>
-{{ .Prompt }}<|assistant|>
-"""
-
-PARAMETER stop "</s>"
-PARAMETER num_ctx 512
-PARAMETER num_predict 128
-PARAMETER temperature 0.7
-PARAMETER top_p 0.8
-```
-
-将 Modelfile 与 GGUF 放同目录：
+服务就绪后，用仓库的 [`Modelfile.example`](../Modelfile.example) 导入模型并执行验证。
 
 ```bash
-ollama create tiny-llama-q4 -f Modelfile
-ollama run tiny-llama-q4 "请用一句话解释 KV Cache"
-ollama ps
+python verify_ollama.py --gguf artifacts/gguf/tiny-q4_k_m.gguf \
+  --output artifacts/ollama-verification.json
 ```
 
-**如实说明：本次作者本机 Ollama 出现 `timed out waiting for server to start`，未完成 Ollama 端到端验证。** 因此 README 只能把 Ollama 写成“提供配置、待本机服务恢复后验证”，不能写“已在 RTX 3060 6GB 上跑通”。已经验证的是 GGUF 构建、量化、llama.cpp 加载生成与分词一致性。
+报告包含 Ollama 版本、导入后的模板和停止标记、CLI 输出、流式聊天完成状态和 `ollama ps`。失败时检查报告的 `stage` 和 `error`。原始 56.6M 模型的验证状态见 [验证记录](VERIFICATION.md)。
 
 ---
 

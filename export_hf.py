@@ -10,7 +10,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 from model import ModelConfig, TinyLlamaForCausalLM
 
 
-def convert(checkpoint_path, output, dtype):
+def convert(checkpoint_path, output, dtype, tokenizer_path="artifacts/tokenizer/tokenizer.json"):
     ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     cfg = ModelConfig(**ckpt.get("model_config", {}))
     source = TinyLlamaForCausalLM(cfg)
@@ -52,7 +52,8 @@ def convert(checkpoint_path, output, dtype):
     assert not [x for x in missing if x != "lm_head.weight"], missing
     # HF 的 RoPE 布局应与手写 rotate_half 一致；不一致时必须实现排列转换。
     torch.manual_seed(123)
-    ids = torch.randint(0, cfg.vocab_size, (2, 32))
+    ids = torch.randint(0, cfg.vocab_size, (2, min(32, cfg.max_position)))
+    split = ids.shape[1] // 2
     source.eval()
     target.eval()
     with torch.no_grad():
@@ -61,11 +62,11 @@ def convert(checkpoint_path, output, dtype):
     error = (expected - actual).abs().max().item()
     assert error < 2e-5, f"HF 全序列对齐失败: {error}"
     with torch.no_grad():
-        first, cache = source(ids[:, :17], use_cache=True, attention_impl="manual")
-        second, cache = source(ids[:, 17:], past_key_values=cache, use_cache=True, attention_impl="manual")
+        first, cache = source(ids[:, :split], use_cache=True, attention_impl="manual")
+        second, cache = source(ids[:, split:], past_key_values=cache, use_cache=True, attention_impl="manual")
         expected_cache = torch.cat([first, second], dim=1)
-        hf_first = target(ids[:, :17], use_cache=True)
-        hf_second = target(ids[:, 17:], past_key_values=hf_first.past_key_values, use_cache=True)
+        hf_first = target(ids[:, :split], use_cache=True)
+        hf_second = target(ids[:, split:], past_key_values=hf_first.past_key_values, use_cache=True)
         actual_cache = torch.cat([hf_first.logits, hf_second.logits], dim=1)
     cache_error = (expected_cache - actual_cache).abs().max().item()
     assert cache_error < 2e-5, f"HF KV cache 对齐失败: {cache_error}"
@@ -73,7 +74,7 @@ def convert(checkpoint_path, output, dtype):
     out.mkdir(parents=True, exist_ok=True)
     target = target.to(torch.bfloat16 if dtype == "bf16" else torch.float32)
     target.save_pretrained(out, safe_serialization=True)
-    tok = Tokenizer.from_file("artifacts/tokenizer/tokenizer.json")
+    tok = Tokenizer.from_file(str(tokenizer_path))
     fast = PreTrainedTokenizerFast(tokenizer_object=tok, unk_token="<unk>", bos_token="<s>", eos_token="</s>", pad_token="<pad>")
     fast.add_special_tokens({"additional_special_tokens": ["<|user|>", "<|assistant|>"]})
     fast.chat_template = "{% for message in messages %}{% if loop.first %}{{ '<s>' }}{% endif %}{% if message['role'] == 'user' %}{{ '<|user|>\\n' + message['content'] }}{% elif message['role'] == 'assistant' %}{{ '<|assistant|>\\n' + message['content'] + '</s>' }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|assistant|>\\n' }}{% endif %}"
@@ -91,5 +92,6 @@ if __name__ == "__main__":
     p.add_argument("--checkpoint", default="artifacts/sft/final.pt")
     p.add_argument("--output", default="artifacts/hf")
     p.add_argument("--dtype", choices=["bf16", "fp32"], default="bf16")
+    p.add_argument("--tokenizer", default="artifacts/tokenizer/tokenizer.json")
     args = p.parse_args()
-    convert(args.checkpoint, args.output, args.dtype)
+    convert(args.checkpoint, args.output, args.dtype, args.tokenizer)

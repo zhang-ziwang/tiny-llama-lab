@@ -1,5 +1,16 @@
 # 参考实现验证清单
 
+## 当前实现
+
+- 8 个 CPU 单元测试通过，包含单 token 和多 token 的 SDPA 缓存对齐，以及 SFT 下一 token 标签偏移。
+- 合成中文语料通过 tokenizer、两步预训练、两步 SFT、checkpoint 重载和贪心生成。有缓存与无缓存的输出 token ID 一致。
+- 约 126 万参数的冒烟模型通过 HF logits 对齐、llama.cpp b12897 转换和 Q4_K_M 量化。
+- vLLM 汇总脚本从历史 JSON 复算并发 1 和 8 的结果，正式 256 请求多轮运行仍需 CUDA 服务器和训练权重。
+
+## 2026-11-30 历史验证
+
+SFT 日志使用修正前的同位置标签。手写 v0.4/v0.5 吞吐使用修正前的 SDPA 缓存掩码。复测时应从预训练 checkpoint 开始重训 SFT，并将新日志保存到独立目录。
+
 ## 已通过
 
 - [x] 15 个 Python 模块通过 `py_compile`。
@@ -21,9 +32,9 @@
 
 ## 如实保留的限制
 
-- 本机 Ollama 出现 `timed out waiting for server to start`，作者未完成 Ollama 端到端验证；README 不宣称该步骤已跑通。
+- 历史实验的 56.6M 模型在作者机器上遇到 Ollama 服务启动超时。CI 的 Ollama 作业使用合成语料训练的冒烟权重。
 - vLLM c8 仅 32 请求、总耗时约 0.94 秒，尾延迟与峰值结论需更长压测复核。
 - 本次 llama.cpp 为手动 ZIP 构建，记录版本 `1.1.0-dev`、build 0、commit unknown；commit 可追溯性不如教程的固定 Git commit。
-- Q4_K_M 已验证可加载、生成和分词一致，尚未完成固定验证集上的量化 loss 评估。
+- 原始 56.6M 模型的 Q4_K_M 已验证可加载、生成和分词一致。正式验证集上的量化 loss 待复测。
 - 56.6M 模型不是生产问答模型；格式导出与引擎加速不代表模型质量提升。
 - 可选 4B 教师蒸馏是后续实验方向，不计入上述已验证完成项。
