@@ -29,16 +29,21 @@ def latency_ms(record, metric, percentile):
     if percentile == 50 and record.get(f"median_{metric}_ms") is not None:
         return record[f"median_{metric}_ms"]
     ttfts = record.get("ttfts", [])
+    lengths = record.get("output_lens", [])
     if metric == "ttft":
-        values = sorted(ttfts)
+        if len(ttfts) == len(lengths):
+            values = sorted(ttft for ttft, length in zip(ttfts, lengths) if length > 0)
+        else:
+            values = sorted(ttfts) if len(ttfts) == record["completed"] else []
     else:
-        values = sorted(
-            (latency - ttft) / (length - 1)
-            for latency, ttft, length in zip(
-                record.get("e2els", []), ttfts, record.get("output_lens", []),
+        latencies = record.get("latencies", record.get("e2els", []))
+        values = []
+        if len(latencies) == len(ttfts) == len(lengths):
+            values = sorted(
+                (latency - ttft) / (length - 1)
+                for latency, ttft, length in zip(latencies, ttfts, lengths)
+                if length > 1
             )
-            if length > 1
-        )
     if not values:
         return None
     position = (len(values) - 1) * percentile / 100

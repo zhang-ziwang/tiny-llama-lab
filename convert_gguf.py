@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,8 +20,8 @@ def main():
     args = parser.parse_args()
     source = args.llama_cpp_dir.resolve()
     script = source / "convert_hf_to_gguf.py"
-    if not script.is_file() or not (source / "conversion" / "llama.py").is_file():
-        parser.error("需要含 conversion/llama.py 的 llama.cpp 源码，见 docs/tutorial.md")
+    if not script.is_file():
+        parser.error(f"未找到 {script}，见 docs/tutorial.md")
 
     config = json.loads((args.model_dir / "config.json").read_text(encoding="utf-8"))
     tokenizer = json.loads((args.model_dir / "tokenizer.json").read_text(encoding="utf-8"))
@@ -33,19 +34,24 @@ def main():
     ):
         parser.error("转换适配仅支持本仓库的 Llama / GPT-2 ByteLevel BPE 配置")
 
-    # 只在本进程内指定已核对的预分词规则，上游负责写入其余词表和权重。
-    sys.path[:0] = [str(source), str(source / "gguf-py")]
-    from conversion.llama import LlamaModel
-
-    def get_vocab_base_pre(self, tokenizer):
-        return "gpt-2"
-
-    LlamaModel.get_vocab_base_pre = get_vocab_base_pre
     args.outfile.parent.mkdir(parents=True, exist_ok=True)
-    sys.argv = [
+    command = [
         str(script), str(args.model_dir), "--outfile", str(args.outfile), "--outtype", args.outtype,
     ]
-    runpy.run_path(str(script), run_name="__main__")
+    if (source / "conversion" / "llama.py").is_file():
+        # 只在本进程内指定预分词规则，上游负责写入其余词表和权重。
+        sys.path[:0] = [str(source), str(source / "gguf-py")]
+        from conversion.llama import LlamaModel
+
+        def get_vocab_base_pre(self, tokenizer):
+            return "gpt-2"
+
+        LlamaModel.get_vocab_base_pre = get_vocab_base_pre
+        sys.argv = command
+        runpy.run_path(str(script), run_name="__main__")
+    else:
+        # 旧版单文件转换器可能已按原教程配置了自定义 tokenizer。
+        subprocess.run([sys.executable, *command], check=True)
     with args.outfile.open("rb") as file:
         if file.read(4) != b"GGUF":
             raise RuntimeError(f"{args.outfile} 不是有效的 GGUF 文件")

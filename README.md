@@ -46,7 +46,7 @@ flowchart LR
     K --> L[v0.6 vLLM 服务与并发基准]
     K --> M[v0.7 GGUF F16 → Q4_K_M]
     M --> N[llama-cli 验证]
-    M -. 本机服务尚待验证 .-> O[Ollama]
+    M -. 合成小模型已通过 CI .-> O[Ollama]
 ```
 
 **关键实验纪律：v0.1～v0.5 使用完全相同的 SFT 权重、相同 prompt、128 个生成 token、2 次预热和 5 次重复。** 因此表里的差异才能归因到具体优化，而不是换了权重后“各说各话”。
@@ -235,7 +235,7 @@ cmake --build "$LLAMA_CPP_DIR/build" \
   artifacts/gguf/tiny-f16.gguf artifacts/gguf/tiny-q4_k_m.gguf Q4_K_M
 ```
 
-`convert_gguf.py` 只做一个明确且有限的适配：断言上游 ByteLevel 配置，然后为自定义词表显式选择 `gpt-2` 预分词规则。它不伪造哈希，也不修改 llama.cpp 源码。
+`convert_gguf.py` 检查 ByteLevel 配置，并在进程内为自定义词表指定 `gpt-2` 预分词规则。旧版单文件转换器仍可使用原有的自定义 ByteLevel 适配。
 
 对同一 SFT checkpoint 的 F16 和 Q4_K_M 权重执行固定验证集评估，见 [复现指南](docs/reproduce.md#比较-gguf-量化质量)。
 

@@ -42,6 +42,12 @@ def run_smoke(directory):
         {"instruction": "天空是什么颜色？", "output": "蓝色。"},
     ])
 
+    write_jsonl(directory / "held-out.jsonl", [{"text": text} for text in (
+        "白天可以看见太阳，夜里可以看见月亮。",
+        "院子里有一棵树，树上有两只小鸟。",
+        "空格、English 与表情 😀 都能分词。",
+    )])
+
     config = directory / "model.json"
     config.write_text(json.dumps({
         "vocab_size": 320, "max_position": 128, "hidden_size": 256, "intermediate_size": 512,

@@ -4,7 +4,9 @@
 
 - 8 个 CPU 单元测试通过，包含单 token 和多 token 的 SDPA 缓存对齐，以及 SFT 下一 token 标签偏移。
 - 合成中文语料通过 tokenizer、两步预训练、两步 SFT、checkpoint 重载和贪心生成。有缓存与无缓存的输出 token ID 一致。
-- 约 126 万参数的冒烟模型通过 HF logits 对齐、llama.cpp b12897 转换和 Q4_K_M 量化。
+- 约 126 万参数的冒烟模型通过 HF logits 对齐、llama.cpp b12897 转换和 Q4_K_M 量化。HF 与 llama.cpp 对同一条含中文、空格和 emoji 的样例生成相同的 token ID。
+- Ollama 0.40.19 在 GitHub Actions 上用该冒烟模型完成导入、CLI 生成及多轮流式聊天。终帧为 `done: true`，`ollama ps` 显示 100% CPU。
+- F16 和 Q4_K_M 在三条合成留出文本上各计分 109 个 token。逐样本 token ID 一致，困惑度分别为 288.91 和 285.37。该小样本用于检查计分流程，正式量化质量以 56.6M 模型和独立验证集复测为准。
 - vLLM 汇总脚本从历史 JSON 复算并发 1 和 8 的结果，正式 256 请求多轮运行仍需 CUDA 服务器和训练权重。
 
 ## 2026-11-30 历史验证

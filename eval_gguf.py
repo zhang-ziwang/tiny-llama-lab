@@ -49,7 +49,7 @@ def measure(path, expected_type, corpus, ctx, limit, reference=None):
         total_tokens = 0
         sample_ids = {}
         for line, text in validation_texts(corpus):
-            ids = model.tokenize(text.encode("utf-8"), add_bos=True, special=False)
+            ids = [model.token_bos(), *model.tokenize(text.encode("utf-8"), add_bos=False, special=False)]
             if not 2 <= len(ids) <= ctx:
                 raise ValueError(f"{corpus}:{line} 的 token 数不在 2–{ctx}，请检查或预先分段")
             if reference is not None and ids != reference.get(line):

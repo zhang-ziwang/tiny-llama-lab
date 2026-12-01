@@ -59,12 +59,12 @@ python bench_vllm.py summarize artifacts/vllm-bench/c*-r*.json \
 用同一个 SFT checkpoint 导出 F16，再从该 F16 量化出 Q4_K_M。准备独立于训练的验证 JSONL，每行形如 `{"text":"验证文本"}`。每个样本从 BOS 开始计分，超出上下文的文本请预先分段。
 
 ```bash
-# macOS 无可用 Metal 时从源码安装 CPU 版
-python -m pip install --no-binary llama-cpp-python \
-  --config-settings=cmake.define.GGML_METAL=OFF llama-cpp-python==0.3.38
+python -m pip install llama-cpp-python==0.3.38
 python eval_gguf.py --f16 artifacts/gguf/tiny-f16.gguf \
   --q4 artifacts/gguf/tiny-q4_k_m.gguf --corpus data/held-out.jsonl \
   --output artifacts/gguf-evaluation.json
 ```
 
 两种权重由同一个 llama.cpp 绑定加载。脚本逐样本核对输入 token ID，在相同目标位置计算平均负对数似然和困惑度，同时记录模型大小、模型与语料校验和，以及三条中文贪心生成样例的首次分歧位置（从 0 开始）。
+
+在无可用 Metal 的 macOS 环境里，0.3.38 的构建脚本会强制启用 Metal。可在 Linux 运行评估，或使用关闭 Metal 的本地绑定构建。若用 `python smoke_cpu.py --output-dir artifacts/smoke` 保留冒烟模型，用其中的 `held-out.jsonl` 和 `--context 128` 可复验合成小模型的量化计分。
