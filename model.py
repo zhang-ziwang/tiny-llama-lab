@@ -103,18 +103,21 @@ class CausalSelfAttention(nn.Module):
         # 每个 KV 头服务 num_queries_per_kv 个 Q 头。
         k_rep = k.repeat_interleave(self.num_queries_per_kv, dim=1)
         v_rep = v.repeat_interleave(self.num_queries_per_kv, dim=1)
-        if attention_impl == "sdpa":
-            # PyTorch 2.0+ SDPA 在 GPU 上自动选择高效融合注意力 kernel。
-            # is_causal=True 要求 q/k 右下对齐：增量 T=1 时 q 可见全部历史 K，
-            # 与 manual 分支的 total-T 偏移语义完全一致。
-            y = F.scaled_dot_product_attention(q, k_rep, v_rep, is_causal=True)
-        else:
-            scores = q @ k_rep.transpose(-2, -1) / (self.head_dim**0.5)
-            # query 全局位置 = total-T+i；key 全局位置 = j。
-            qi = torch.arange(T, device=x.device)[:, None] + total - T
+        use_causal_sdpa = attention_impl == "sdpa" and cache is None
+        causal = None
+        if not use_causal_sdpa and (cache is None or T > 1):
+            qi = torch.arange(T, device=x.device)[:, None] + offset
             ki = torch.arange(total, device=x.device)[None, :]
             causal = ki <= qi
-            scores = scores.masked_fill(~causal, torch.finfo(scores.dtype).min)
+        if attention_impl == "sdpa":
+            # SDPA 的内置因果掩码左上对齐。缓存阶段的 query 需带上全局偏移。
+            y = F.scaled_dot_product_attention(
+                q, k_rep, v_rep, attn_mask=causal, is_causal=use_causal_sdpa,
+            )
+        else:
+            scores = q @ k_rep.transpose(-2, -1) / (self.head_dim**0.5)
+            if causal is not None:
+                scores = scores.masked_fill(~causal, torch.finfo(scores.dtype).min)
             y = torch.softmax(scores, dim=-1) @ v_rep
         y = y.transpose(1, 2).contiguous().view(B, T, self.num_heads * self.head_dim)
         return self.o_proj(y), new_cache
