@@ -1,10 +1,14 @@
 FROM ./tiny-q4_k_m.gguf
 
-TEMPLATE """<s><|user|>
-{{ .Prompt }}<|assistant|>
+TEMPLATE """<s>{{- if .Messages }}{{- range .Messages }}{{- if eq .Role "user" }}<|user|>
+{{ .Content }}{{- else if eq .Role "assistant" }}<|assistant|>
+{{ .Content }}</s>{{- end }}{{- end }}{{- else }}<|user|>
+{{ .Prompt }}{{- end }}<|assistant|>
 """
 
 PARAMETER stop "</s>"
+PARAMETER stop "<|user|>"
+PARAMETER stop "<|assistant|>"
 PARAMETER num_ctx 512
 PARAMETER num_predict 128
 PARAMETER temperature 0.7
